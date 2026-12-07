@@ -43,6 +43,23 @@ RESIN_NOTE_BLOCKS: list[str] = [
 
 def handbook_sections() -> list[dict[str, str]]:
     sections: list[dict[str, str]] = []
+    sections.append(
+        {
+            "id": "rc-f03-clamp-discipline",
+            "title": "resincast-03 合模纪律 · MOLD-A-01 双叶面叶轮",
+            "body": (
+                "分型面那道缝能伸进一张纸，或合模销（导柱）还能用指节摸到未到底，"
+                "即为销未到底、合模传感器未到位。此时地磅先跳出的克数一律不得记成正式浇注重量："
+                "合模到位信号与浇注重量并入同一数据库事务，门禁不过则整笔退回，"
+                "重量正式行零改、正式重量台账不留行、料桶余量原封不动、固化房位不得预约，"
+                "克数条整笔消失，不得留半行给下一班接着用。"
+                "须知里的“合模传感器复位”口诀与班务口播只是提醒，"
+                "任何复选框、口头确认或复位文案都不能把销未到底写成已到位；"
+                "只有模具实时合模传感器到位、工单合模标记落账后，重新称重的正式克数才允许入账，"
+                "料桶按同一笔正式重量扣减，指标台与固化页的房位预约在同一次事务内完成。"
+            ),
+        }
+    )
     for i, block in enumerate(RESIN_NOTE_BLOCKS, start=1):
         sections.append({"id": f"note-{i:02d}", "title": f"浇铸须知 {i}", "body": block})
     for spec in MOLD_SERIES:

@@ -22,7 +22,17 @@ createApp({
       modal: null,
       pourForm: { job_id: 1, vacuum_kpa: 90, clamp_ok: true },
       claimForm: { job_id: 1, mold_id: 1, lane: 'A' },
+      weightForm: { job_id: null, job_code: '', grams: '', return_g: '' },
     };
+  },
+  computed: {
+    pourJob() {
+      const id = Number(this.pourForm.job_id);
+      return this.jobs.find((j) => j.id === id) || null;
+    },
+    weightJob() {
+      return this.jobs.find((j) => j.id === Number(this.weightForm.job_id)) || null;
+    },
   },
   async mounted() {
     if (RcApi.token) {
@@ -84,6 +94,41 @@ createApp({
         this.flashErr = true;
       }
     },
+    openWeight(job) {
+      this.weightForm = {
+        job_id: job.id,
+        job_code: job.job_code,
+        grams: job.pour_weight_g > 0 ? String(job.pour_weight_g) : '',
+        return_g: '',
+      };
+      this.modal = 'weight';
+    },
+    async submitWeight() {
+      const grams = Number(this.weightForm.grams);
+      if (!grams || grams <= 0) {
+        this.flash = '浇注重量须为正数克数';
+        this.flashErr = true;
+        return;
+      }
+      const returnG = this.weightForm.return_g === '' || this.weightForm.return_g == null
+        ? null
+        : Number(this.weightForm.return_g);
+      try {
+        await RcApi.pourWeight({
+          job_id: this.weightForm.job_id,
+          pour_weight_g: grams,
+          return_weight_g: returnG,
+        });
+        this.flash = `重量 ${grams} g 已在合模到位核验通过后正式入账`;
+        this.flashErr = false;
+        this.closeModal();
+        await this.refresh();
+      } catch (e) {
+        // 合模未到位时后端按口径甲整笔退回，错误信息直接上屏。
+        this.flash = e.message;
+        this.flashErr = true;
+      }
+    },
   },
   template: `
     <div class="rc-shell">
@@ -104,7 +149,7 @@ createApp({
         <div v-if="flash" :class="['rc-flash', flashErr ? 'err' : 'ok']">{{ flash }}</div>
         <metric-dashboard v-show="tab==='dash'" :tiles="tiles" :busy-bays="busyBays" :low-pails="lowPails"
           @open-pour="openPour" @open-claim="openClaim" />
-        <jobs-desk v-show="tab==='jobs'" :items="jobs" />
+        <jobs-desk v-show="tab==='jobs'" :items="jobs" @record-weight="openWeight" />
         <cure-desk v-show="tab==='cure'" :items="bays" />
         <inventory-desk v-show="tab==='inv'" :items="pails" />
         <qa-desk v-show="tab==='qa'" :items="samples" />
@@ -114,8 +159,27 @@ createApp({
             <h2>开浇注</h2>
             <div class="rc-field"><label>工单ID</label><input type="number" v-model.number="pourForm.job_id" /></div>
             <div class="rc-field"><label>真空 kPa</label><input type="number" v-model.number="pourForm.vacuum_kpa" /></div>
-            <div class="rc-field"><label>合模到位</label><input type="checkbox" v-model="pourForm.clamp_ok" /></div>
+            <div class="rc-field"><label>现场合模确认（以模具传感器为准）</label><input type="checkbox" v-model="pourForm.clamp_ok" /></div>
+            <div v-if="pourJob" :class="pourJob.clamp_sensor_ok === 0 ? 'rc-clamp-warn' : 'rc-hint'">
+              模具 {{ pourJob.mold_code }}（{{ pourJob.cavity_name || '型腔' }}）合模传感器：
+              <b>{{ pourJob.clamp_sensor_ok === 0 ? '未到位·分型面有缝，禁开浇注/禁记重量' : '到位' }}</b>。
+              勾选只是现场确认，复位口诀不能把销未到底写成已到位。
+            </div>
             <button class="rc-btn-primary" @click="submitPour">确认浇注</button>
+            <button class="rc-btn-ghost" @click="closeModal">取消</button>
+          </div>
+        </div>
+        <div v-if="modal==='weight'" class="rc-modal-backdrop" @click.self="closeModal">
+          <div class="rc-modal">
+            <h2>记浇注重量</h2>
+            <div class="rc-field"><label>工单</label><input :value="weightForm.job_code || weightForm.job_id" disabled /></div>
+            <div v-if="weightJob && weightJob.clamp_sensor_ok === 0" class="rc-clamp-warn">
+              模具 {{ weightJob.mold_code }} 合模传感器未到位（合模销未到底、分型面有缝）。
+              提交后写口将整笔退回：正式重量栏不留数、料桶不扣减、不得进固化房。
+            </div>
+            <div class="rc-field"><label>地磅克数（g）</label><input type="number" step="0.1" v-model.number="weightForm.grams" /></div>
+            <div class="rc-field"><label>余料回称（g，可空）</label><input type="number" step="0.1" v-model.number="weightForm.return_g" /></div>
+            <button class="rc-btn-primary" @click="submitWeight">提交称重写口</button>
             <button class="rc-btn-ghost" @click="closeModal">取消</button>
           </div>
         </div>

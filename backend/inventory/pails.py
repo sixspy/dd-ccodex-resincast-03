@@ -36,9 +36,41 @@ def get_pail(conn: sqlite3.Connection, pail_id: int) -> dict[str, Any]:
 
 
 def deduct_remain(
-    conn: sqlite3.Connection, pail_id: int, used_kg: float, operator: str
+    conn: sqlite3.Connection,
+    pail_id: int,
+    used_kg: float,
+    operator: str,
+    *,
+    job_id: int | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
+    """按正式浇注重量扣减料桶余量。
+
+    rc_f03 口径甲：料桶扣减只认“合模到位 + 正式重量行”的工单。
+    若传入 ``job_id``，本服务自己再核一次工单合模标记与模具实时传感器，
+    未合模的克数（地磅先跳读数 / 影子克数）一律拒绝，余量原封不动。
+    ``commit=False`` 时加入动作写口的同一事务，由调用方一次性提交/回滚。
+    """
     used = require_positive(used_kg, "扣减量须为正")
+
+    if job_id is not None:
+        job_row = conn.execute(
+            """
+            SELECT j.clamp_ok, j.status, m.mold_code, m.clamp_sensor_ok
+            FROM casting_jobs j
+            JOIN molds m ON m.id = j.mold_id
+            WHERE j.id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+        if not job_row:
+            raise RuleError("扣减关联的浇注工单不存在")
+        if int(job_row["clamp_ok"]) != 1 or int(job_row["clamp_sensor_ok"]) != 1:
+            raise RuleError(
+                f"模具 {job_row['mold_code']} 未合模到位（合模销未到底、分型面有缝）："
+                "未合模克数禁止扣减料桶，本笔扣减整笔退回，账面余量保持不变"
+            )
+
     pail = get_pail(conn, pail_id)
     remain = float(pail["remain_kg"])
     if used > remain + 0.001:
@@ -56,11 +88,18 @@ def deduct_remain(
     conn.execute(
         """
         INSERT INTO pour_events (job_id, event_type, detail, recorded_at, operator)
-        VALUES (0, '料桶扣减', ?, ?, ?)
+        VALUES (?, '料桶扣减', ?, ?, ?)
         """,
-        (f"桶 {pail['pail_code']} 扣 {used}kg", utc_now(), operator),
+        (
+            job_id if job_id is not None else 0,
+            f"桶 {pail['pail_code']} 扣 {used}kg"
+            + (f"（工单 {job_id} 正式称重）" if job_id is not None else ""),
+            utc_now(),
+            operator,
+        ),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return get_pail(conn, pail_id)
 
 

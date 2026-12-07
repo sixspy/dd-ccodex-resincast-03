@@ -19,7 +19,8 @@ from backend import validators as vld
 def _job_row(conn: sqlite3.Connection, job_id: int) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT j.*, m.mold_code, m.cavity_name, r.recipe_code, p.pail_code, b.bay_code
+        SELECT j.*, m.mold_code, m.cavity_name, m.clamp_sensor_ok AS clamp_sensor_ok,
+               r.recipe_code, p.pail_code, b.bay_code
         FROM casting_jobs j
         JOIN molds m ON m.id = j.mold_id
         JOIN resin_recipes r ON r.id = j.recipe_id
@@ -34,6 +35,50 @@ def _job_row(conn: sqlite3.Connection, job_id: int) -> dict[str, Any]:
     return row_to_dict(row)  # type: ignore[return-value]
 
 
+def get_mold(conn: sqlite3.Connection, mold_id: int) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM molds WHERE id = ?", (mold_id,)).fetchone()
+    if not row:
+        raise RuleError("模具不存在")
+    return row_to_dict(row)  # type: ignore[return-value]
+
+
+def clamp_state(conn: sqlite3.Connection, job: dict[str, Any]) -> dict[str, Any]:
+    """合模到位的两个权威信号：工单合模标记（开浇注时落账）+ 模具实时传感器。
+
+    称重/进固化时必须两个都为真。传感器是物理现场信号，工单标记可能是
+    早先合模时写下的陈旧值——缝在浇注后才出现时，只信工单标记就会漏闸。
+    """
+    mold = conn.execute(
+        "SELECT mold_code, clamp_sensor_ok FROM molds WHERE id = ?",
+        (job["mold_id"],),
+    ).fetchone()
+    sensor_ok = bool(mold and int(mold["clamp_sensor_ok"]) == 1)
+    mark_ok = int(job.get("clamp_ok") or 0) == 1
+    mold_code = mold["mold_code"] if mold else str(job.get("mold_code") or job["mold_id"])
+    return {
+        "mold_code": mold_code,
+        "sensor_ok": sensor_ok,
+        "mark_ok": mark_ok,
+        "seated": sensor_ok and mark_ok,
+    }
+
+
+def assert_clamp_seated(conn: sqlite3.Connection, job: dict[str, Any]) -> None:
+    """口径甲核心门禁：合模销未到底（分型面有缝）一律拒绝并由调用方整包回滚。"""
+    state = clamp_state(conn, job)
+    if state["seated"]:
+        return
+    if not state["sensor_ok"]:
+        raise RuleError(
+            f"模具 {state['mold_code']} 合模传感器未到位：合模销（导柱）未到底、"
+            "分型面仍有缝（能伸进一张纸），禁止记浇注重量；本笔整包退回，"
+            "重量正式行零改、料桶不扣减、不得进入固化房"
+        )
+    raise RuleError(
+        f"工单 {job.get('job_code', job['id'])} 合模标记未到位，禁止记浇注重量"
+    )
+
+
 def list_jobs(
     conn: sqlite3.Connection,
     *,
@@ -44,7 +89,8 @@ def list_jobs(
     if status:
         rows = conn.execute(
             """
-            SELECT j.*, m.mold_code, r.recipe_code
+            SELECT j.*, m.mold_code, m.cavity_name,
+                   m.clamp_sensor_ok AS clamp_sensor_ok, r.recipe_code
             FROM casting_jobs j
             JOIN molds m ON m.id = j.mold_id
             JOIN resin_recipes r ON r.id = j.recipe_id
@@ -57,7 +103,8 @@ def list_jobs(
     else:
         rows = conn.execute(
             """
-            SELECT j.*, m.mold_code, r.recipe_code
+            SELECT j.*, m.mold_code, m.cavity_name,
+                   m.clamp_sensor_ok AS clamp_sensor_ok, r.recipe_code
             FROM casting_jobs j
             JOIN molds m ON m.id = j.mold_id
             JOIN resin_recipes r ON r.id = j.recipe_id

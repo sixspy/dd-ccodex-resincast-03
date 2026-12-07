@@ -35,6 +35,7 @@ def assign_job_to_bay(
     job_id: int,
     operator: str,
     lane: str = "A",
+    commit: bool = True,
 ) -> dict[str, Any]:
     bay = bay_detail(conn, bay_id)
     if bay["status"] != "空闲" or bay.get("current_job_id"):
@@ -74,7 +75,8 @@ def assign_job_to_bay(
         """,
         (job_id, f"房位 {bay['bay_code']} 车道 {lane}", now, operator),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return bay_detail(conn, bay_id)
 
 

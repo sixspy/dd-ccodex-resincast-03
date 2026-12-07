@@ -3,11 +3,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from backend.config import FIXTURES, db_path
+
+# 进程内写事务锁：串行化同一进程内的写事务段（FastAPI 线程池共用连接时必需）。
+_WRITE_LOCK = threading.Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -102,6 +107,21 @@ CREATE TABLE IF NOT EXISTS pour_events (
   operator TEXT DEFAULT ''
 );
 
+-- rc_f03 口径甲：浇注重量正式台账。同一工单只允许一笔正式重量入账，
+-- 合模门禁不过的克数在事务内整包退回，不会在本表留下任何行。
+CREATE TABLE IF NOT EXISTS pour_weight_entries (
+  id INTEGER PRIMARY KEY,
+  job_id INTEGER NOT NULL UNIQUE REFERENCES casting_jobs(id),
+  mold_id INTEGER NOT NULL REFERENCES molds(id),
+  pour_weight_g REAL NOT NULL,
+  return_weight_g REAL NOT NULL DEFAULT 0,
+  pail_id INTEGER REFERENCES resin_pails(id),
+  deducted_kg REAL NOT NULL DEFAULT 0,
+  clamp_sensor_ok INTEGER NOT NULL DEFAULT 1,
+  operator TEXT DEFAULT '',
+  recorded_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS hardness_samples (
   id INTEGER PRIMARY KEY,
   sample_code TEXT NOT NULL UNIQUE,
@@ -146,7 +166,32 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(p), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # 多台地磅/多线程并发写同一库时，让写锁等待而不是立刻 database is locked。
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
+
+
+@contextmanager
+def immediate_write(conn: sqlite3.Connection):
+    """口径甲的事务边界：进程内写锁 + ``BEGIN IMMEDIATE`` 取 SQLite 写锁。
+
+    块内任一异常都整包回滚（合模门禁失败、外键/唯一约束失败等），
+    正常退出时一次性提交。调用方不要再在块内调用会自行 commit 的服务，
+    那些服务提供 ``commit=False`` 参与同一事务。
+
+    进程内锁保证 FastAPI 线程池里的并发请求即使共用同一个 sqlite 连接，
+    事务段也不会交叉；``BEGIN IMMEDIATE`` + busy_timeout + 唯一台账则
+    兜底多连接/多进程（两台地磅各自的写连接）争用。
+    """
+    with _WRITE_LOCK:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
 
 
 def init_schema(conn: sqlite3.Connection) -> None:

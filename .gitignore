@@ -1,0 +1,21 @@
+﻿# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 鏈湴杩愯鏁版嵁搴?data/
+*.sqlite3
+*.db
+
+# Node/鍓嶇宸ュ叿缂撳瓨
+node_modules/
+**/__pycache__/
+*.pyc
+data/*.db
+data/test_*.db
+**/*.db
+**/*.bak
+logs/
+evidence/
